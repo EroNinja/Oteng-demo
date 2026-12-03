@@ -9,7 +9,8 @@ import pandas as pd
 import streamlit as st
 
 from excel_coach.batch import export_feedback, export_results, grade_zip, results_frame
-from excel_coach.grading import active_provider, grade_submission, provider_label
+from excel_coach import settings as ai_settings
+from excel_coach.grading import grade_submission
 from excel_coach.modules import MODULES, build, from_code, new_seed
 from excel_coach.modules.base import parse_code
 from excel_coach.samples import demo_class_zip
@@ -17,16 +18,27 @@ from excel_coach.workbooks import csv_bundle, file_stub, starter_workbook
 
 st.set_page_config(page_title="Excel Coach", layout="wide")
 
+# ---------- AI settings (see the "API settings" tab) ----------
+if "ai" not in st.session_state:
+    st.session_state.ai = {}
+ai = ai_settings.resolve(st.session_state.ai)
+
+
+def is_local() -> bool:
+    """True when the browser is on the same computer as the app, so saving a key to disk is safe."""
+    host = (st.context.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 # ---------- sidebar ----------
 with st.sidebar:
     st.title("Excel Coach")
     st.caption("Open-ended Excel assignments, graded on results rather than one method.")
-    provider = active_provider()
-    ai_ready = provider != "offline"
+    ai_ready = ai.provider != "offline" and bool(ai.api_key)
     if ai_ready:
-        st.success(f"AI grader on: {provider_label(provider)}")
+        st.success(f"AI grader on: {ai.label}")
     else:
-        st.warning("AI grader off. Set GROQ_API_KEY (free at console.groq.com) to turn it on. "
+        st.warning("AI grader off. Add a free Groq key in the **API settings** tab to turn it on. "
                    "Until then, the offline rule-based grader is used.")
     use_ai = st.toggle("Use AI grader", value=ai_ready, disabled=not ai_ready)
     st.divider()
@@ -38,7 +50,16 @@ with st.sidebar:
         "4. Instructors can grade a whole class from one zip."
     )
 
-tab_create, tab_submit, tab_batch = st.tabs(["Create assignment", "Student submission", "Grade a class (zip)"])
+
+def grading_kwargs() -> dict:
+    """How to grade right now: which provider, with which client and model."""
+    if not (use_ai and ai_ready):
+        return {"use_ai": False}
+    return {"provider": ai.provider, "client": ai_settings.make_client(ai), "model": ai.model}
+
+
+tab_create, tab_submit, tab_batch, tab_api = st.tabs(
+    ["Create assignment", "Student submission", "Grade a class (zip)", "API settings"])
 
 
 def show_assignment(assignment, key_prefix: str) -> None:
@@ -115,7 +136,7 @@ with tab_submit:
                                   help="Excel workbook (.xlsx). Other formats will be explained and rejected.")
         if upload is not None and st.button("Check and grade my work", type="primary"):
             with st.spinner("Reading your workbook..."):
-                result = grade_submission(student_assignment, upload.name, upload.getvalue(), use_ai=use_ai)
+                result = grade_submission(student_assignment, upload.name, upload.getvalue(), **grading_kwargs())
             if not result.validation.ok:
                 st.error("Your file could not be graded yet:")
                 for err in result.validation.errors:
@@ -140,7 +161,7 @@ with tab_batch:
         try:
             parse_code(batch_code)
             bar = st.progress(0.0, text="Grading...")
-            rows = grade_zip(batch_code, zip_up.getvalue(), use_ai=use_ai,
+            rows = grade_zip(batch_code, zip_up.getvalue(), **grading_kwargs(),
                              progress=lambda i, n: bar.progress(i / n, text=f"Graded {i} of {n}"))
             st.session_state.batch_rows = rows
             bar.empty()
@@ -174,3 +195,72 @@ with tab_batch:
                 else:
                     for err in res.validation.errors:
                         st.markdown(f"- {err}")
+
+
+# ---------- API settings ----------
+with tab_api:
+    st.header("API settings")
+    st.write("Choose which AI grades submissions and paste its API key here. No Terminal commands needed.")
+    if st.session_state.get("api_flash"):
+        st.success(st.session_state.pop("api_flash"))
+
+    names = list(ai_settings.PROVIDERS)
+    # With nothing set up yet, open on Groq so the key box is the first thing people see.
+    chose_offline = st.session_state.ai.get("provider") == "offline"
+    default = ai.provider if (ai.provider != "offline" or chose_offline) else "groq"
+    choice = st.radio("AI provider", names, index=names.index(default), horizontal=True,
+                      format_func=lambda p: ai_settings.PROVIDERS[p]["label"])
+    info = ai_settings.PROVIDERS[choice]
+    current = ai_settings.resolve({**st.session_state.ai, "provider": choice})
+
+    if choice == "offline":
+        st.info("Submissions will be graded by fixed rules only: numbers, formulas and errors are checked, "
+                "but clarity and written answers get placeholder scores.")
+        if st.button("Use offline grading", type="primary"):
+            st.session_state.ai["provider"] = "offline"
+            st.rerun()
+    else:
+        if current.api_key:
+            st.caption(f"Current key: {ai_settings.mask(current.api_key)} (from {current.source}). "
+                       "Leave the box empty to keep it.")
+        else:
+            st.caption(f"No key yet. Get one at {info['key_url']}")
+        with st.form("api-form"):
+            new_key = st.text_input("API key", type="password", placeholder="Paste your key here",
+                                    help="Stored only for this browser session unless you tick 'Remember'.")
+            model = st.text_input("Model", value=current.model or info["default_model"])
+            local = is_local()
+            remember = st.checkbox("Remember on this computer", value=local, disabled=not local,
+                                   help="Saves the key in your home folder, readable only by you. "
+                                        "Only available when the app runs on this same computer.")
+            c1, c2 = st.columns(2)
+            test = c1.form_submit_button("Test connection", width="stretch")
+            save = c2.form_submit_button("Save and use", type="primary", width="stretch")
+
+        candidate = ai_settings.AISettings(choice, new_key.strip() or current.api_key, model.strip(),
+                                           "this session")
+        if test or save:
+            with st.spinner("Checking the key..."):
+                ok, message = ai_settings.test_connection(candidate)
+            (st.success if ok else st.error)(message)
+            if save and ok:
+                entry = st.session_state.ai.setdefault(choice, {})
+                st.session_state.ai["provider"] = choice
+                if new_key.strip():
+                    entry["api_key"] = new_key.strip()
+                entry["model"] = model.strip()
+                if remember and local:
+                    ai_settings.save(choice, new_key.strip() or current.api_key, model.strip())
+                st.session_state.api_flash = f"Saved. The AI grader is on: {model.strip()}."
+                st.rerun()
+            elif save:
+                st.warning("Not saved, because the connection test failed.")
+
+    if ai_settings.load_saved():
+        st.divider()
+        if st.button("Forget the key saved on this computer"):
+            ai_settings.forget()
+            st.session_state.ai = {}
+            st.rerun()
+    st.caption("Keys are sent only to the provider you choose. They are never shown in full, written to the "
+               "project folder, or committed to GitHub.")

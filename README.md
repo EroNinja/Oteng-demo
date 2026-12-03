@@ -33,12 +33,25 @@ Then open http://localhost:8501.
 
 **Turning on the AI grader.** Without a key the app uses an offline rule-based grader, which is good
 at "are the numbers right" but only gives placeholder scores for clarity and written answers. For the
-full AI grader, get a free API key at https://console.groq.com and set it before starting the app:
+full AI grader:
+
+1. Get a free API key at https://console.groq.com/keys.
+2. Open the app's **API settings** tab, paste the key, and click **Save and use**.
+
+The page checks the key with Groq before saving (a free call that lists models, so no tokens are used)
+and tells you if the key or model name is wrong. Tick **Remember on this computer** to keep the key
+between restarts. It is saved to `~/.excel_coach/config.json`, readable only by you, never in the
+project folder. That option only appears when the app is opened on the same computer it runs on, so a
+hosted copy never stores anyone's key. **Forget the key saved on this computer** deletes it.
+
+You can still use environment variables instead, which is handy for servers:
 
 ```bash
 export GROQ_API_KEY=...                    # free at console.groq.com
 export GROQ_MODEL=openai/gpt-oss-120b      # optional, this is the default
 ```
+
+A key typed into the API settings page wins over a saved key, which wins over environment variables.
 
 Optional settings:
 
@@ -111,6 +124,7 @@ excel_coach/
   grading/claude.py            AI grader on Claude (optional)
   grading/offline.py           Rule-based fallback grader
   batch.py                     Zip in, gradebook and feedback out
+  settings.py                  API settings page logic: provider, key, model, connection test
   workbooks.py                 Student downloads (.xlsx and CSV)
   samples.py                   Realistic fake submissions for demos and tests
 tests/                         pytest suite (no network needed)

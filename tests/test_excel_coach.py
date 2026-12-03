@@ -279,3 +279,51 @@ def test_typed_values_are_capped_even_if_the_model_is_generous(m2):
 def test_hiding_errors_with_zero_is_not_flagging(m2):
     _, checks = _evidence(m2, "wrongmath")  # uses IFERROR(..., 0)
     assert checks.error_cells == 0 and checks.orphans_flagged is False
+
+
+# ---------- API settings ----------
+
+@pytest.fixture
+def clean_settings(tmp_path, monkeypatch):
+    from excel_coach import settings
+
+    monkeypatch.setattr(settings, "CONFIG_PATH", tmp_path / "config.json")
+    for var in ("EXCEL_COACH_PROVIDER", "GROQ_API_KEY", "GROQ_MODEL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    return settings
+
+
+def test_settings_priority_session_then_saved_then_env(clean_settings, monkeypatch):
+    s = clean_settings
+    assert s.resolve().provider == "offline"
+    monkeypatch.setenv("GROQ_API_KEY", "env-key-1234")
+    r = s.resolve()
+    assert (r.provider, r.api_key, r.source, r.model) == ("groq", "env-key-1234", "environment", "openai/gpt-oss-120b")
+    s.save("groq", "saved-key-5678", "openai/gpt-oss-20b")
+    r = s.resolve()
+    assert (r.api_key, r.source, r.model) == ("saved-key-5678", "saved on this computer", "openai/gpt-oss-20b")
+    r = s.resolve({"provider": "groq", "groq": {"api_key": "typed-key-9999"}})
+    assert (r.api_key, r.source) == ("typed-key-9999", "this session")
+    assert s.mask(r.api_key) == "...9999"
+    assert s.resolve({"provider": "offline"}).label == "Offline rule-based grader"
+
+
+def test_saved_key_file_is_private_and_can_be_forgotten(clean_settings):
+    import stat as st_mod
+
+    s = clean_settings
+    s.save("groq", "secret-abcdef", None)
+    assert st_mod.S_IMODE(s.CONFIG_PATH.stat().st_mode) == 0o600
+    s.forget()
+    assert not s.CONFIG_PATH.exists() and s.resolve().provider == "offline"
+
+
+def test_connection_check_reports_bad_model(clean_settings, monkeypatch):
+    s = clean_settings
+    fake = SimpleNamespace(models=SimpleNamespace(list=lambda: SimpleNamespace(
+        data=[SimpleNamespace(id="openai/gpt-oss-120b"), SimpleNamespace(id="openai/gpt-oss-20b")])))
+    monkeypatch.setattr(s, "make_client", lambda settings: fake)
+    ok, msg = s.test_connection(s.AISettings("groq", "k", "openai/gpt-oss-120b", "this session"))
+    assert ok
+    ok, msg = s.test_connection(s.AISettings("groq", "k", "no-such-model", "this session"))
+    assert not ok and "openai/gpt-oss-20b" in msg

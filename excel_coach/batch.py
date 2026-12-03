@@ -54,10 +54,11 @@ def read_zip(data: bytes) -> list[tuple[str, bytes]]:
 
 
 def grade_zip(code: str, data: bytes, use_ai: bool | None = None, workers: int | None = None,
-              progress: Callable[[int, int], None] | None = None) -> list[BatchRow]:
+              progress: Callable[[int, int], None] | None = None, provider: str | None = None,
+              client=None, model: str | None = None) -> list[BatchRow]:
     if workers is None:
         # Groq's free tier has tight per-minute limits, so grade one file at a time there.
-        workers = 1 if use_ai is not False and active_provider() == "groq" else 4
+        workers = 1 if use_ai is not False and (provider or active_provider()) == "groq" else 4
     _, _, personalized = parse_code(code)
     shared: Assignment | None = None if personalized else from_code(code)
     files = read_zip(data)
@@ -66,7 +67,8 @@ def grade_zip(code: str, data: bytes, use_ai: bool | None = None, workers: int |
         name, content = item
         student = student_from_filename(name)
         assignment = from_code(code, student) if personalized else shared
-        return BatchRow(student, grade_submission(assignment, name, content, use_ai=use_ai))
+        return BatchRow(student, grade_submission(assignment, name, content, use_ai=use_ai, provider=provider,
+                                                  client=client, model=model))
 
     rows: list[BatchRow] = []
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
