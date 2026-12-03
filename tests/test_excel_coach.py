@@ -263,3 +263,19 @@ def test_provider_auto_detection(monkeypatch):
     assert active_provider() == "groq"
     monkeypatch.setenv("EXCEL_COACH_PROVIDER", "offline")
     assert active_provider() == "offline"
+
+
+def test_typed_values_are_capped_even_if_the_model_is_generous(m2):
+    ev, checks = _evidence(m2, "pasted")
+    generous = {**_payload(m2.rubric), "criteria": [{"key": c.key, "points": c.points, "comment": "great"}
+                                                    for c in m2.rubric]}
+    report = grade_with_groq(m2, ev, checks, client=FakeGroq(json.dumps(generous)))
+    scores = {c.key: c for c in report.criteria}
+    assert scores["row_results"].points == 17.5 and "Capped" in scores["row_results"].comment
+    assert scores["summary"].points == 12.5
+    assert scores["live_work"].points == 0
+
+
+def test_hiding_errors_with_zero_is_not_flagging(m2):
+    _, checks = _evidence(m2, "wrongmath")  # uses IFERROR(..., 0)
+    assert checks.error_cells == 0 and checks.orphans_flagged is False

@@ -129,8 +129,28 @@ def parse_json_reply(text: str | None) -> dict:
     return data
 
 
+def rule_caps(assignment: Assignment, checks: CheckReport) -> dict[str, float]:
+    """Hard limits from the automatic checks that no model can talk its way past.
+
+    Correct numbers that were typed in, not calculated, earn at most half credit on the
+    result criteria, and live-work credit is limited to the share that was calculated.
+    """
+    caps: dict[str, float] = {}
+    points = {c.key: c.points for c in assignment.rubric}
+    found = live = 0
+    for a in checks.answers:
+        found += a.found
+        live += a.found_live
+        if a.key in points and a.found:
+            caps[a.key] = round(points[a.key] * (0.5 + 0.5 * a.live_share), 1)
+    if "live_work" in points and found:
+        caps["live_work"] = round(points["live_work"] * live / found, 1)
+    return caps
+
+
 def to_report(assignment: Assignment, checks: CheckReport, data: dict, grader: str) -> GradeReport:
     returned = {c.get("key"): c for c in data.get("criteria", [])}
+    caps = rule_caps(assignment, checks)
     scores = []
     missing = []
     for crit in assignment.rubric:
@@ -140,7 +160,13 @@ def to_report(assignment: Assignment, checks: CheckReport, data: dict, grader: s
             scores.append(CriterionScore(crit.key, crit.title, 0, crit.points, "Not scored by the AI grader."))
             continue
         points = max(0.0, min(float(item.get("points", 0)), float(crit.points)))
-        scores.append(CriterionScore(crit.key, crit.title, round(points, 1), crit.points, item.get("comment", "")))
+        comment = item.get("comment", "")
+        cap = caps.get(crit.key)
+        if cap is not None and points > cap + 0.05:
+            points = cap
+            comment += (" [Capped automatically: some correct values were typed in rather than calculated, "
+                        "and typed results earn at most half credit.]")
+        scores.append(CriterionScore(crit.key, crit.title, round(points, 1), crit.points, comment))
     review_reason = data.get("review_reason", "")
     if missing:
         review_reason = (review_reason + "; " if review_reason else "") + "AI skipped: " + ", ".join(missing)

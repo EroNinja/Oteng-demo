@@ -17,7 +17,6 @@ from .modules.base import AnswerSet, Assignment
 LOOKUP_FUNCS = {"VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "INDEX", "MATCH", "XMATCH"}
 SUMMARY_FUNCS = {"SUMIFS", "SUMIF", "SUMPRODUCT", "GROUPBY", "PIVOTBY", "UNIQUE", "SORTBY", "SORT",
                  "LARGE", "MAXIFS", "GETPIVOTDATA", "AGGREGATE", "SUBTOTAL", "TAKE", "FILTER"}
-ERROR_HANDLERS = {"IFERROR", "IFNA", "ISNA", "ISERROR", "COUNTIF", "COUNTIFS", "ISNUMBER", "XLOOKUP"}
 
 
 @dataclass
@@ -137,11 +136,12 @@ def run_checks(assignment: Assignment, evidence: WorkbookEvidence) -> CheckRepor
     orphans_flagged = None
     if assignment.orphan_keys:
         na_errors = sum(1 for _, _, e in evidence.error_cells if e == "#N/A")
-        handler_used = any(f in funcs for f in ERROR_HANDLERS)
         flag_words = {"not found", "missing", "unknown", "no match", "check code", "invalid", "n/a",
                       "not in list", "unmatched", "no price", "no rate", "error"}
         flagged_text = any(any(w in t for w in flag_words) for t in evidence.text_values)
-        orphans_flagged = na_errors == 0 and (handler_used or flagged_text)
+        # Swapping the error for 0 or a blank hides the problem rather than flagging it,
+        # so only a visible label counts.
+        orphans_flagged = na_errors == 0 and flagged_text
         if na_errors:
             notes.append(f"{na_errors} cell(s) show #N/A, most likely the rows with unmatched codes.")
 
