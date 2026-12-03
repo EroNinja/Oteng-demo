@@ -18,7 +18,7 @@ from typing import Callable
 
 import pandas as pd
 
-from .grading import SubmissionResult, grade_submission
+from .grading import SubmissionResult, active_provider, grade_submission
 from .modules import Assignment, from_code
 from .modules.base import parse_code
 
@@ -53,8 +53,11 @@ def read_zip(data: bytes) -> list[tuple[str, bytes]]:
     return files
 
 
-def grade_zip(code: str, data: bytes, use_ai: bool | None = None, workers: int = 4,
+def grade_zip(code: str, data: bytes, use_ai: bool | None = None, workers: int | None = None,
               progress: Callable[[int, int], None] | None = None) -> list[BatchRow]:
+    if workers is None:
+        # Groq's free tier has tight per-minute limits, so grade one file at a time there.
+        workers = 1 if use_ai is not False and active_provider() == "groq" else 4
     _, _, personalized = parse_code(code)
     shared: Assignment | None = None if personalized else from_code(code)
     files = read_zip(data)

@@ -10,6 +10,7 @@ from excel_coach.batch import export_feedback, export_results, grade_zip, studen
 from excel_coach.checks import run_checks
 from excel_coach.grading import grade_submission
 from excel_coach.grading.claude import grade_with_claude
+from excel_coach.grading.groq_grader import grade_with_groq
 from excel_coach.inspect_workbook import inspect_workbook
 from excel_coach.modules import build, from_code
 from excel_coach.modules.base import parse_code
@@ -181,6 +182,84 @@ def test_claude_grader_clamps_scores_and_sends_evidence(m2):
 
 def test_refusal_falls_back_to_offline_grader(m2):
     client = FakeClient({}, stop_reason="refusal")
-    result = grade_submission(m2, "x.xlsx", lookup_submission(m2, "vlookup"), use_ai=True, client=client)
+    result = grade_submission(m2, "x.xlsx", lookup_submission(m2, "vlookup"), provider="claude", client=client)
     assert result.report.grader.startswith("Offline")
     assert result.report.needs_review and "declined" in result.report.review_reason
+
+
+# ---------- Groq grader (with a stand-in client, no network) ----------
+
+class FakeGroq:
+    """Mimics groq.Groq. Optionally rejects strict JSON schema like models that lack support."""
+
+    def __init__(self, reply, reject_schema=False, finish="stop"):
+        self.calls = []
+        self._reply, self._reject, self._finish = reply, reject_schema, finish
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        import groq
+        import httpx
+
+        self.calls.append(kwargs)
+        if self._reject and kwargs["response_format"]["type"] == "json_schema":
+            req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+            raise groq.BadRequestError("json_schema not supported", response=httpx.Response(400, request=req),
+                                       body=None)
+        msg = SimpleNamespace(content=self._reply)
+        return SimpleNamespace(model=kwargs["model"], choices=[SimpleNamespace(message=msg, finish_reason=self._finish)])
+
+
+def _payload(rubric, points=10):
+    return {
+        "criteria": [{"key": c.key, "points": points, "comment": "ok"} for c in rubric],
+        "summary": "Good job.", "strengths": ["s"], "next_steps": ["n"],
+        "method_detected": "VLOOKUP", "needs_human_review": False, "review_reason": "",
+    }
+
+
+def _evidence(a, style):
+    data = lookup_submission(a, style)
+    ev = inspect_workbook(data, {k: list(v.columns) for k, v in a.tables.items()})
+    return ev, run_checks(a, ev)
+
+
+def test_groq_grader_uses_strict_schema_and_shortens_dump(m2, monkeypatch):
+    monkeypatch.setenv("GROQ_MAX_PREVIEW_CHARS", "500")
+    ev, checks = _evidence(m2, "vlookup")
+    client = FakeGroq(json.dumps(_payload(m2.rubric)))
+    report = grade_with_groq(m2, ev, checks, client=client)
+    sent = client.calls[0]
+    assert sent["model"] == "openai/gpt-oss-120b"
+    assert sent["response_format"]["json_schema"]["strict"] is True
+    assert "shortened to fit" in sent["messages"][1]["content"]
+    assert report.total == 10 * len(m2.rubric) and report.grader.startswith("Groq")
+
+
+def test_groq_falls_back_to_json_mode_and_tolerates_extra_text(m2):
+    ev, checks = _evidence(m2, "xlookup")
+    reply = "Here you go:\n" + json.dumps(_payload(m2.rubric, points=5)) + "\nThanks!"
+    client = FakeGroq(reply, reject_schema=True)
+    report = grade_with_groq(m2, ev, checks, client=client)
+    assert [c["response_format"]["type"] for c in client.calls] == ["json_schema", "json_object"]
+    assert report.total == 5 * len(m2.rubric)
+
+
+def test_groq_truncated_reply_falls_back_to_offline(m2):
+    client = FakeGroq('{"criteria": [', finish="length")
+    result = grade_submission(m2, "x.xlsx", lookup_submission(m2, "vlookup"), provider="groq", client=client)
+    assert result.report.grader.startswith("Offline") and "cut off" in result.report.review_reason
+
+
+def test_provider_auto_detection(monkeypatch):
+    from excel_coach.grading import active_provider
+
+    for var in ("EXCEL_COACH_PROVIDER", "GROQ_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    assert active_provider() == "offline"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert active_provider() == "claude"
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    assert active_provider() == "groq"
+    monkeypatch.setenv("EXCEL_COACH_PROVIDER", "offline")
+    assert active_provider() == "offline"

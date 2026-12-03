@@ -5,13 +5,11 @@ Run with:  streamlit run app.py
 
 from __future__ import annotations
 
-import os
-
 import pandas as pd
 import streamlit as st
 
 from excel_coach.batch import export_feedback, export_results, grade_zip, results_frame
-from excel_coach.grading import claude, grade_submission
+from excel_coach.grading import active_provider, grade_submission, provider_label
 from excel_coach.modules import MODULES, build, from_code, new_seed
 from excel_coach.modules.base import parse_code
 from excel_coach.samples import demo_class_zip
@@ -23,11 +21,12 @@ st.set_page_config(page_title="Excel Coach", layout="wide")
 with st.sidebar:
     st.title("Excel Coach")
     st.caption("Open-ended Excel assignments, graded on results rather than one method.")
-    ai_ready = claude.is_configured()
+    provider = active_provider()
+    ai_ready = provider != "offline"
     if ai_ready:
-        st.success(f"AI grader on ({os.environ.get('EXCEL_COACH_MODEL', claude.DEFAULT_MODEL)})")
+        st.success(f"AI grader on: {provider_label(provider)}")
     else:
-        st.warning("AI grader off. Set ANTHROPIC_API_KEY to turn it on. "
+        st.warning("AI grader off. Set GROQ_API_KEY (free at console.groq.com) to turn it on. "
                    "Until then, the offline rule-based grader is used.")
     use_ai = st.toggle("Use AI grader", value=ai_ready, disabled=not ai_ready)
     st.divider()

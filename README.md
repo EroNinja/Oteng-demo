@@ -14,13 +14,13 @@ Instructors can also grade a whole class from a single zip file.
 |---|---|
 | Students can submit Excel | Student tab: upload an `.xlsx`, get a score and feedback right away. |
 | Validation check that it was submitted in Excel | `excel_coach/validation.py` rejects CSV, old `.xls`, Numbers, PDFs, renamed files and password-protected files, each with a plain-English fix. |
-| Agent should not be deterministic | The grader judges results, not one method, so VLOOKUP, XLOOKUP, INDEX/MATCH, SUMIFS, pivots or Power Query can all earn full marks. Feedback is written fresh by Claude. Every student can also get their own dataset. |
+| Agent should not be deterministic | The grader judges results, not one method, so VLOOKUP, XLOOKUP, INDEX/MATCH, SUMIFS, pivots or Power Query can all earn full marks. Feedback is written fresh by an AI model each time. Every student can also get their own dataset. |
 | Open-ended, do not tell them to use a pivot table | Prompts describe a business question only. A test makes sure no prompt ever names a function. |
 | Synthetic data that works with VLOOKUP, XLOOKUP, INDEX/MATCH | Module 2 generates two related tables in three business scenarios (retail, HR, logistics), including a few unmatched codes to test error handling. |
 | Depends on the module | Modules are plug-ins. Module 2 (combining tables) and Module 3 (summarizing a large table) are included. |
 | Upload CSV | Students can download their data as an `.xlsx` or as CSV files. Submissions must be `.xlsx`, because a CSV cannot hold formulas and the grader needs to see how the answer was built. |
 | Zip file for multiple student assessments, outside Canvas | "Grade a class" tab: upload a zip, get a gradebook (`.xlsx`) and a zip of per-student feedback. |
-| First try with Codex, then CreateAI | Built with Claude Code. The AI call is isolated in one file so it can be pointed at ASU CreateAI later (see below). |
+| First try with Codex, then CreateAI | Built with Claude Code. Grades with Groq's free tier by default. Each AI provider is one small file, so ASU CreateAI can be added later (see below). |
 
 ## Quick start
 
@@ -31,14 +31,31 @@ streamlit run app.py
 
 Then open http://localhost:8501.
 
-**Turning on the AI grader.** Without credentials the app uses an offline rule-based grader, which
-is good at "are the numbers right" but only gives placeholder scores for clarity and written answers.
-For the full AI grader, sign in with `ant auth login` or set an Anthropic API key:
+**Turning on the AI grader.** Without a key the app uses an offline rule-based grader, which is good
+at "are the numbers right" but only gives placeholder scores for clarity and written answers. For the
+full AI grader, get a free API key at https://console.groq.com and set it before starting the app:
 
 ```bash
-export ANTHROPIC_API_KEY=...        # or: ant auth login
-export EXCEL_COACH_MODEL=claude-opus-5-5   # optional, this is the default
+export GROQ_API_KEY=...                    # free at console.groq.com
+export GROQ_MODEL=openai/gpt-oss-120b      # optional, this is the default
 ```
+
+Optional settings:
+
+| Variable | What it does |
+|---|---|
+| `GROQ_MODEL` | Any Groq chat model. Models without strict JSON schema support are handled automatically. If Groq retires the default, set this to a current model from the Groq console. |
+| `GROQ_MAX_PREVIEW_CHARS` | How much of each workbook is sent to the model (default 12000 characters, sized for free-tier limits). |
+| `EXCEL_COACH_PROVIDER` | Force `groq`, `claude` or `offline`. By default: Groq if `GROQ_API_KEY` is set, then Claude if `ANTHROPIC_API_KEY` is set, otherwise offline. |
+| `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` | Optional paid alternative: grade with Claude instead of Groq. |
+
+**Free tier limits.** Groq's free tier caps tokens per minute and per day. Each submission sends a few
+thousand tokens, so a whole class may hit the daily cap. When that happens the app does not crash: the
+submission is graded by the offline grader and flagged "needs review". Batch grading runs one file at a
+time on Groq to stay under the per-minute limit.
+
+**Keep keys out of the repo.** Set them in your terminal, or as top-level entries in `.streamlit/secrets.toml`
+(already ignored by git; Streamlit exposes them as environment variables), never in the code. This repository is public.
 
 ## Try it in two minutes
 
@@ -57,7 +74,7 @@ explanation.
 
 ```
 upload ──> validation ──> workbook inspection ──> automatic checks ──> grader ──> feedback
-           (is it a       (formulas + saved       (are the expected     (Claude, or
+           (is it a       (formulas + saved       (are the expected     (Groq, Claude,
             real .xlsx?)   values, pivots,         numbers anywhere?     offline rules)
                            functions used)         calculated or typed?)
 ```
@@ -68,7 +85,7 @@ upload ──> validation ──> workbook inspection ──> automatic checks �
    file has formulas but no saved values, it recalculates with LibreOffice when that is installed.
 3. **Automatic checks** (`checks.py`) search the whole workbook for the reference answers, wherever the
    student put them, with a small tolerance for rounding. Each match is marked live or typed.
-4. **Grading** (`grading/`). The Claude grader gets the assignment, rubric, reference notes, check
+4. **Grading** (`grading/`). The AI grader (Groq by default) gets the assignment, rubric, reference notes, check
    results and a readable dump of the workbook, and returns a score per criterion plus feedback in a
    fixed JSON shape. It is told never to deduct points for the choice of method, never to reveal the
    reference numbers, and to ignore any instructions hidden inside a student's workbook. If the AI is
@@ -89,7 +106,9 @@ excel_coach/
   validation.py                Is this a gradeable Excel file?
   inspect_workbook.py          Formulas, values, pivots, functions used
   checks.py                    Method-agnostic correctness and "is it live" checks
-  grading/claude.py            AI grader (Anthropic API, structured JSON output)
+  grading/llm_common.py        Grading instructions, JSON shape and evidence message shared by all AI graders
+  grading/groq_grader.py       AI grader on Groq (default, free tier)
+  grading/claude.py            AI grader on Claude (optional)
   grading/offline.py           Rule-based fallback grader
   batch.py                     Zip in, gradebook and feedback out
   workbooks.py                 Student downloads (.xlsx and CSV)
@@ -113,10 +132,11 @@ should contain). Use `rng_for(seed, student_key)` for all randomness so the assi
 
 ## Moving to ASU CreateAI
 
-All AI calls live in `excel_coach/grading/claude.py`, in `grade_with_claude()`. It takes the evidence
-and returns a `GradeReport`. To use CreateAI, add a sibling function that sends the same system prompt
-and user message (`build_user_message`) to the CreateAI endpoint, parse the JSON reply with the same
-`_to_report`, and choose it in `grading/__init__.py`. The rest of the app does not change.
+Every AI provider is one small file in `excel_coach/grading/`. They all share `llm_common.py`, which holds
+the grading instructions (`SYSTEM_PROMPT`), the JSON shape (`SCHEMA`), the evidence message
+(`build_user_message`) and the parser (`parse_json_reply`, `to_report`). To add CreateAI, copy
+`groq_grader.py`, swap the API call for CreateAI's, and add `"createai"` to `active_provider()` in
+`grading/__init__.py`. Grading rules stay identical across providers.
 
 ## Known limitations
 
